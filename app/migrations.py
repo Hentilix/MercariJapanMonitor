@@ -150,6 +150,26 @@ def migrate(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (monitor_id, mercari_id)
         )
     """)
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS album_templates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            label TEXT NOT NULL UNIQUE,
+            fields TEXT NOT NULL,
+            is_default INTEGER NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS one_default_album_template
+            ON album_templates(is_default) WHERE is_default = 1;
+        CREATE TABLE IF NOT EXISTS album_monitors (
+            album_id TEXT NOT NULL,
+            template_id INTEGER NOT NULL,
+            monitor_id INTEGER NOT NULL UNIQUE REFERENCES monitors(id) ON DELETE CASCADE,
+            PRIMARY KEY (album_id, template_id)
+        );
+        CREATE TABLE IF NOT EXISTS album_integration (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            token TEXT NOT NULL
+        );
+    """)
     conn.commit()
 
 

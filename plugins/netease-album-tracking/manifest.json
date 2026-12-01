@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "name": "Mercari 专辑追踪",
+  "slug": "mjm-album-tracking",
+  "author": "MercariJapanMonitor",
+  "description": "在网易云专辑详情页创建 Mercari Japan Monitor 追踪任务",
+  "version": "0.1.0",
+  "ncm3-compatible": true,
+  "injects": {
+    "Main": [{"file": "main.js"}]
+  }
+}

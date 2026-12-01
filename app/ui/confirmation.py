@@ -6,7 +6,7 @@ from nicegui import ui
 class Confirmation:
     def __init__(self, title: str, confirm_text: str, color: str) -> None:
         self._action: Callable[[], None] | None = None
-        with ui.dialog() as self.dialog, ui.card():
+        with ui.dialog() as self.dialog, ui.card().classes("confirm-dialog"):
             ui.label(title).classes("text-lg font-bold")
             self.message = ui.label("").classes("whitespace-pre-line")
             with ui.row().classes("justify-end w-full"):

@@ -329,6 +329,63 @@ class Database:
         )
 
     # ---------------------------------------------------- monitors (5.2)
+    def album_templates(self) -> list[tuple]:
+        return self._conn.execute(
+            "SELECT id, label, fields, is_default FROM album_templates ORDER BY id"
+        ).fetchall()
+
+    def save_album_template(
+        self, template_id: int | None, label: str, fields: dict, default: bool,
+    ) -> None:
+        with self._conn:
+            if default:
+                self._conn.execute("UPDATE album_templates SET is_default = 0")
+            values = (label, json.dumps(fields, ensure_ascii=False), int(default))
+            if template_id is None:
+                self._conn.execute(
+                    "INSERT INTO album_templates(label, fields, is_default) VALUES (?, ?, ?)",
+                    values,
+                )
+            elif not self._conn.execute(
+                "UPDATE album_templates SET label=?, fields=?, is_default=? WHERE id=?",
+                (*values, template_id),
+            ).rowcount:
+                raise ValueError("模板已删除。")
+            self._ensure_default_album_template()
+
+    def delete_album_template(self, template_id: int) -> None:
+        with self._conn:
+            if not self._conn.execute("""
+                DELETE FROM album_templates WHERE id=?
+                  AND (SELECT count(*) FROM album_templates) > 1
+            """, (template_id,)).rowcount:
+                raise ValueError("至少保留一个模板，或刷新已被其他窗口删除的模板。")
+            self._ensure_default_album_template()
+
+    def _ensure_default_album_template(self) -> None:
+        self._conn.execute("""
+            UPDATE album_templates SET is_default=1
+            WHERE id=(SELECT min(id) FROM album_templates)
+              AND NOT EXISTS (SELECT 1 FROM album_templates WHERE is_default=1)
+        """)
+
+    def album_token(self, replacement: str | None = None) -> str | None:
+        if replacement is not None:
+            with self._conn:
+                self._conn.execute("""
+                    INSERT INTO album_integration VALUES (1, ?)
+                    ON CONFLICT(id) DO UPDATE SET token=excluded.token
+                """, (replacement,))
+        row = self._conn.execute("SELECT token FROM album_integration WHERE id=1").fetchone()
+        return row[0] if row else None
+
+    def album_monitor_id(self, album_id: str, template_id: int) -> int | None:
+        row = self._conn.execute(
+            "SELECT monitor_id FROM album_monitors WHERE album_id=? AND template_id=?",
+            (album_id, template_id),
+        ).fetchone()
+        return row[0] if row else None
+
     def create_monitor(
         self,
         *,
@@ -342,6 +399,7 @@ class Database:
         interval_minutes: int = 30,
         notification_email: str | None = None,
         enabled: bool = True,
+        album_source: tuple[str, int] | None = None,
     ) -> int:
         """Create a monitor. Raises sqlite3.IntegrityError on duplicate name."""
         now = _now_iso()
@@ -369,6 +427,11 @@ class Database:
                     now,
                 ),
             )
+            if album_source is not None:
+                self._conn.execute(
+                    "INSERT INTO album_monitors VALUES (?, ?, ?)",
+                    (*album_source, cur.lastrowid),
+                )
         return cur.lastrowid
 
     def get_monitor(self, monitor_id: int) -> Monitor | None:

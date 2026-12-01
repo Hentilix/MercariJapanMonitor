@@ -6,106 +6,86 @@ from datetime import datetime
 from nicegui import ui
 
 from app.database import Database, Monitor, split_keywords
+from app.monitor_fields import (
+    INTERVAL_OPTIONS, monitor_fields_from_form, parse_price, validate_monitor_form,
+)
 from app.scheduler import MonitorScheduler, ScanStatus
 
 from .confirmation import Confirmation
 
 log = logging.getLogger("gui")
 
-INTERVAL_OPTIONS = {
-    5: "5 分钟",
-    15: "15 分钟",
-    30: "30 分钟",
-    60: "1 小时",
-    120: "2 小时",
-    240: "4 小时",
-    480: "8 小时",
-    720: "12 小时",
-    1440: "24 小时",
-}
+class MonitorFormFields:
+    def populate_fields(self, fields: dict) -> None:
+        self.name_input.value = fields.get("name", "")
+        self.query_input.value = fields.get("keywords", "")
+        self.min_input.value = fields.get("min_price")
+        self.max_input.value = fields.get("max_price")
+        self.exclude_input.value = fields.get("filter_words") or ""
+        self.mode_select.value = fields.get("keyword_mode", "AND")
+        self.requirement_input.value = fields.get("ai_requirement") or ""
+        self.interval_select.value = fields.get("interval_minutes", 30)
+        self.email_input.value = fields.get("notification_email") or ""
+        self.enabled_switch.value = fields.get("enabled", True)
+
+    def form_fields(self) -> dict:
+        return dict(
+            name=self.name_input.value or "",
+            keywords=self.query_input.value or "",
+            min_price=self.min_input.value,
+            max_price=self.max_input.value,
+            keyword_mode=self.mode_select.value,
+            filter_words=self.exclude_input.value or "",
+            ai_requirement=self.requirement_input.value or "",
+            interval_minutes=self.interval_select.value,
+            notification_email=self.email_input.value or "",
+            enabled=self.enabled_switch.value,
+        )
+
+    def _build_fields(self) -> None:
+        with ui.column().classes("form-section"):
+            ui.html("搜索条件", tag="h2")
+            self.name_input = ui.input("任务名称（必填，必须唯一）").props("outlined dense")
+            self.query_input = ui.input(
+                "搜索关键词（必填）",
+                placeholder="John Coltrane，A Love Supreme，CD",
+            ).props('outlined dense stack-label hint="多个关键词用逗号分隔"')
+            self.mode_select = ui.select(
+                {
+                    "AND": "AND（全部关键词都要命中）",
+                    "OR": "OR（任一关键词命中即可）",
+                },
+                label="关键词匹配模式",
+                value="AND",
+            ).props("outlined dense")
+            with ui.element("div").classes("form-grid"):
+                self.min_input = ui.number(
+                    "最低价格 JPY（可选）", value=None, min=0, precision=0
+                ).props("outlined dense")
+                self.max_input = ui.number(
+                    "最高价格 JPY（可选）", value=None, min=0, precision=0
+                ).props("outlined dense")
+            self.exclude_input = ui.input(
+                "排除关键词",
+                placeholder="LP，DVD，Blu-ray",
+            ).props('outlined dense stack-label hint="多个关键词用逗号分隔，任一命中即排除"')
+            self.requirement_input = ui.textarea(
+                "AI 语义要求（可选）",
+                placeholder="只保留 CD 格式的正式发行，不要黑胶、DVD、盗版或数字版本。",
+            ).props('outlined dense stack-label rows="3" hint="留空时只使用本地规则"')
+        with ui.column().classes("form-section"):
+            ui.html("扫描与通知", tag="h2")
+            self.interval_select = ui.select(
+                INTERVAL_OPTIONS, label="扫描间隔", value=30
+            ).props("outlined dense")
+            self.email_input = ui.input(
+                "通知邮箱（可选）",
+                placeholder="留空则使用默认收件人",
+            ).props('outlined dense stack-label hint="留空时使用默认收件人 SMTP_TO"')
+            self.enabled_switch = ui.switch("启用（保存后立即扫描一次）", value=True)
 
 
-def parse_price(value) -> int | None:
-    """Convert a form price to int or None. Raises ValueError when invalid.
-
-    "" / None -> None (no limit). Fractions and negatives are rejected.
-    """
-    if value is None:
-        return None
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-        try:
-            number = float(text)
-        except ValueError:
-            raise ValueError("价格必须是整数。") from None
-    else:
-        number = float(value)
-    if not number.is_integer():
-        raise ValueError("价格必须是整数。")
-    if number < 0:
-        raise ValueError("价格不能为负数。")
-    return int(number)
-
-
-def validate_monitor_form(
-    name: str,
-    keywords: str,
-    min_price,
-    max_price,
-    keyword_mode: str,
-) -> str | None:
-    """Return a user-facing error message, or None when the form is valid."""
-    if not (name or "").strip():
-        return "任务名称不能为空。"
-    if not split_keywords(keywords):
-        return "请至少填写一个搜索关键词。"
-    if keyword_mode not in ("AND", "OR"):
-        return "匹配模式必须是 AND 或 OR。"
-    try:
-        min_p = parse_price(min_price)
-        max_p = parse_price(max_price)
-    except ValueError as exc:
-        return str(exc)
-    if min_p is not None and max_p is not None and min_p > max_p:
-        return "最低价格不能高于最高价格。"
-    return None
-
-
-def monitor_fields_from_form(
-    name: str,
-    keywords: str,
-    min_price,
-    max_price,
-    keyword_mode: str,
-    filter_words: str,
-    ai_requirement: str,
-    interval_minutes: int,
-    notification_email: str,
-    enabled: bool,
-) -> dict:
-    """Build the create/update kwargs from raw form values.
-
-    Blank prices/email become None (None = no limit / use SMTP_TO).
-    Keywords/filter words are stored as the raw user string — the scanner
-    splits them with split_keywords() later.
-    """
-    return dict(
-        name=name.strip(),
-        keywords=keywords.strip(),
-        keyword_mode=keyword_mode,
-        min_price=parse_price(min_price),
-        max_price=parse_price(max_price),
-        filter_words=(filter_words or "").strip(),
-        ai_requirement=(ai_requirement or "").strip(),
-        interval_minutes=int(interval_minutes),
-        notification_email=(notification_email or "").strip() or None,
-        enabled=bool(enabled),
-    )
-
-
-class MonitorsView:
+class MonitorsView(MonitorFormFields):
     def __init__(
         self, db: Database, scheduler: MonitorScheduler, on_tasks_changed: Callable[[], None],
     ) -> None:
@@ -113,15 +93,17 @@ class MonitorsView:
         self.scheduler = scheduler
         self.on_tasks_changed = on_tasks_changed
         self.editing_monitor: Monitor | None = None
+        self.album_source: tuple[str, int] | None = None
         self.delete_confirmation = Confirmation("删除任务", "确认删除", "negative")
         self._build_form()
 
     def build(self) -> None:
-        with ui.row().classes("w-full items-center"):
-            ui.label("监控任务").classes("text-xl font-bold")
-            ui.space()
-            ui.button("新建任务", icon="add", on_click=lambda: self.open_form())
-        self.panel = ui.column().classes("w-full")
+        with ui.row().classes("page-heading"):
+            with ui.column().classes("heading-copy"):
+                ui.html("监控任务", tag="h1")
+                ui.label("已启用的任务按各自间隔自动扫描").classes("row-meta")
+            ui.button("新建任务", icon="add", on_click=lambda: self.open_form()).props("unelevated")
+        self.panel = ui.column().classes("results-panel")
         self.refresh()
 
     def refresh(self) -> None:
@@ -137,7 +119,6 @@ class MonitorsView:
             text += f" · 最近失败：{status.error} · 下次重试：{retry_at}"
         return text
 
-
     def scan_status_text(self, monitor_id: int) -> str:
         monitor = self.db.get_monitor(monitor_id)
         if monitor is None:
@@ -147,47 +128,41 @@ class MonitorsView:
     def _render(self) -> None:
         monitors = self.db.list_monitors()
         if not monitors:
-            ui.label("还没有监控任务，点击右上角「新建任务」。").classes("text-gray-500")
+            with ui.column().classes("empty-state"):
+                ui.label("还没有监控任务").classes("empty-title")
+                ui.label("新建任务后，就可以按关键词开始监控。")
             return
         for mon in monitors:
-            with ui.card().classes("w-full"):
-                with ui.row().classes("items-center w-full no-wrap"):
-                    ui.label(mon.name).classes("text-lg font-bold")
-                    ui.badge(
-                        "启用" if mon.enabled else "已禁用",
-                        color="green" if mon.enabled else "grey",
-                    )
-                    ui.space()
-                    ui.button(icon="edit", on_click=lambda m=mon: self.open_form(m.id)) \
-                        .props("flat dense").tooltip("编辑")
-                    ui.button(icon="play_arrow", on_click=lambda m=mon: self.scan_now(m.id)) \
-                        .props("flat dense").tooltip("立即扫描")
-                    ui.switch(
-                        value=mon.enabled,
-                        on_change=lambda e, m=mon: self.toggle_enabled(m.id, bool(e.value)),
-                    )
-                    ui.button(
-                        icon="delete", color="negative",
-                        on_click=lambda m=mon: self.ask_delete(m),
-                    ).props("flat dense").tooltip("删除")
-                with ui.column().classes("gap-0 text-sm text-gray-600"):
-                    ui.label(f"搜索: {mon.keywords}")
-                    ui.label(
-                        f"匹配: {mon.keyword_mode} | "
-                        f"价格: {mon.min_price if mon.min_price is not None else '不限'} ~ "
-                        f"{mon.max_price if mon.max_price is not None else '不限'} JPY | "
-                        f"排除: {mon.filter_words or '无'} | "
-                        f"间隔: {INTERVAL_OPTIONS.get(mon.interval_minutes, f'{mon.interval_minutes} 分钟')}"
-                    )
+            with ui.element("article").classes("task-row"):
+                with ui.row().classes("task-heading"):
+                    with ui.column().classes("task-copy"):
+                        ui.label(mon.name).classes("task-name")
+                        interval = INTERVAL_OPTIONS.get(mon.interval_minutes, f"{mon.interval_minutes} 分钟")
+                        ui.label(f"{mon.keywords} · {interval}").classes("row-meta")
+                    with ui.row().classes("row-actions task-actions"):
+                        ui.button("立即扫描", icon="play_arrow", on_click=lambda m=mon: self.scan_now(m.id)) \
+                            .props("outline no-caps")
+                        ui.switch(
+                            "已启用" if mon.enabled else "已停用", value=mon.enabled,
+                            on_change=lambda e, m=mon: self.toggle_enabled(m.id, bool(e.value)),
+                        ).props('dense aria-label="自动扫描"')
+                        ui.button(icon="edit", on_click=lambda m=mon: self.open_form(m.id)) \
+                            .props('flat dense aria-label="编辑任务"').tooltip("编辑任务")
+                        ui.button(
+                            icon="delete", color="negative", on_click=lambda m=mon: self.ask_delete(m),
+                        ).props('flat dense aria-label="删除任务"').tooltip("删除任务")
+                scan_label = ui.label(self.scan_status_text(mon.id)).classes("row-meta task-status")
+                ui.timer(5, lambda label=scan_label, mid=mon.id: label.set_text(self.scan_status_text(mid)))
+                status_label = ui.label(self.mail_status_text(mon.id)).classes("row-meta task-status")
+                ui.timer(5, lambda label=status_label, mid=mon.id: label.set_text(self.mail_status_text(mid)))
+                with ui.expansion("任务详情").classes("task-details"):
+                    low = mon.min_price if mon.min_price is not None else "不限"
+                    high = mon.max_price if mon.max_price is not None else "不限"
+                    ui.label(f"匹配模式 {mon.keyword_mode} · 价格 {low} – {high} JPY")
+                    ui.label(f"排除词 {mon.filter_words or '无'}")
                     if mon.ai_requirement:
-                        ui.label(f"语义要求: {mon.ai_requirement}")
-                    ui.label(
-                        f"通知邮箱: {mon.notification_email or '使用默认邮箱（SMTP_TO）'}"
-                    )
-                    scan_label = ui.label(self.scan_status_text(mon.id)).classes("break-all")
-                    ui.timer(5, lambda label=scan_label, mid=mon.id: label.set_text(self.scan_status_text(mid)))
-                    status_label = ui.label(self.mail_status_text(mon.id)).classes("break-all")
-                    ui.timer(5, lambda label=status_label, mid=mon.id: label.set_text(self.mail_status_text(mid)))
+                        ui.label(f"AI 语义要求 {mon.ai_requirement}")
+                    ui.label(f"通知邮箱 {mon.notification_email or '使用默认邮箱（SMTP_TO）'}")
 
     def _apply_schedule(self, monitor: Monitor) -> None:
         self.scheduler.schedule(monitor)
@@ -239,6 +214,7 @@ class MonitorsView:
                     type="positive", close_button="关闭", multi_line=True,
                 )
             self.refresh()
+            self.on_tasks_changed()
 
     def ask_delete(self, monitor: Monitor) -> None:
         self.delete_confirmation.open(
@@ -265,6 +241,17 @@ class MonitorsView:
             return
         self._show_form(monitor)
 
+    def open_album_form(self, source: tuple[str, int], fields: dict, missing: bool) -> None:
+        existing_id = self.db.album_monitor_id(*source)
+        if existing_id is not None:
+            self.open_form(existing_id)
+            return
+        self._show_form(None)
+        self.album_source = source
+        self.populate_fields(fields)
+        if missing:
+            ui.notify("网易云未提供艺人信息。请补全任务的匹配规则。", type="warning")
+
     def reload_latest(self) -> None:
         if self.editing_monitor is None:
             return
@@ -280,46 +267,25 @@ class MonitorsView:
 
     def _show_form(self, mon: Monitor | None) -> None:
         self.editing_monitor = mon
+        self.album_source = None
+        self.form_title.set_text("编辑监控任务" if mon else "新建监控任务")
         self.reload_button.set_visibility(False)
-        self.name_input.value = mon.name if mon else ""
-        self.query_input.value = mon.keywords if mon else ""
-        self.min_input.value = mon.min_price if mon else None
-        self.max_input.value = mon.max_price if mon else None
-        self.exclude_input.value = mon.filter_words if mon else ""
-        self.mode_select.value = mon.keyword_mode if mon else "AND"
-        self.requirement_input.value = (mon.ai_requirement or "") if mon else ""
-        self.interval_select.value = mon.interval_minutes if mon else 30
-        self.email_input.value = (mon.notification_email or "") if mon else ""
-        self.enabled_switch.value = mon.enabled if mon else True
+        self.populate_fields(vars(mon) if mon else {})
         self.monitor_dialog.open()
 
     def save(self) -> None:
-        error = validate_monitor_form(
-            self.name_input.value or "",
-            self.query_input.value or "",
-            self.min_input.value,
-            self.max_input.value,
-            self.mode_select.value or "",
-        )
+        raw = self.form_fields()
+        error = validate_monitor_form(*(raw[key] for key in (
+            "name", "keywords", "min_price", "max_price", "keyword_mode",
+        )))
         if error:
             ui.notify(f"保存失败：{error}", type="negative")
             return
-        fields = monitor_fields_from_form(
-            self.name_input.value or "",
-            self.query_input.value or "",
-            self.min_input.value,
-            self.max_input.value,
-            self.mode_select.value or "AND",
-            self.exclude_input.value or "",
-            self.requirement_input.value or "",
-            int(self.interval_select.value or 30),
-            self.email_input.value or "",
-            bool(self.enabled_switch.value),
-        )
+        fields = monitor_fields_from_form(**raw)
         snapshot = self.editing_monitor
         try:
             if snapshot is None:
-                monitor_id = self.db.create_monitor(**fields)
+                monitor_id = self.db.create_monitor(**fields, album_source=self.album_source)
                 success = "已创建任务"
             else:
                 monitor_id = snapshot.id
@@ -332,6 +298,10 @@ class MonitorsView:
                     return
                 success = "已保存任务"
         except sqlite3.IntegrityError:
+            if self.album_source and (existing_id := self.db.album_monitor_id(*self.album_source)) is not None:
+                ui.notify("该专辑已使用此模板创建任务，已打开已有任务。", type="warning")
+                self.open_form(existing_id)
+                return
             log.exception("保存 Monitor 失败（名称冲突）")
             ui.notify("保存失败：已经存在同名任务，请换一个名称。", type="negative")
             return
@@ -343,48 +313,14 @@ class MonitorsView:
         ui.notify(f"{success}「{fields['name']}」")
 
     def _build_form(self) -> None:
-        with ui.dialog() as self.monitor_dialog, ui.card().classes("w-[560px]"):
-            ui.label("监控任务").classes("text-lg font-bold")
-            self.name_input = ui.input("任务名称（必填，必须唯一）").props("dense")
-            self.query_input = ui.input(
-                "搜索关键词（必填，多个关键词请用中文逗号，分割）",
-                placeholder="John Coltrane，A Love Supreme，CD",
-            ).props("dense")
-            self.mode_select = ui.select(
-                {
-                    "AND": "AND（全部关键词都要命中）",
-                    "OR": "OR（任一关键词命中即可）",
-                },
-                label="关键词匹配模式",
-                value="AND",
-            ).props("dense")
-            with ui.row().classes("w-full"):
-                self.min_input = ui.number(
-                    "最低价格 JPY（可选）", value=None, min=0, precision=0
-                ).props("dense").classes("w-1/2")
-                self.max_input = ui.number(
-                    "最高价格 JPY（可选）", value=None, min=0, precision=0
-                ).props("dense").classes("w-1/2")
-            self.exclude_input = ui.input(
-                "排除关键词（中文逗号，分割，任一命中即排除）",
-                placeholder="LP，DVD，Blu-ray",
-            ).props("dense")
-            self.requirement_input = ui.textarea(
-                "AI 语义要求（可选，留空时只使用本地规则）",
-                placeholder="只保留 CD 格式的正式发行，不要黑胶、DVD、盗版或数字版本。",
-            ).props("dense")
-            self.interval_select = ui.select(
-                INTERVAL_OPTIONS, label="扫描间隔", value=30
-            ).props("dense")
-            self.email_input = ui.input(
-                "通知邮箱（可选，留空 = 使用默认收件人 SMTP_TO）",
-                placeholder="留空则使用默认收件人",
-            ).props("dense")
-            self.enabled_switch = ui.switch("启用（保存后立即扫描一次）", value=True)
-            with ui.row().classes("justify-end w-full"):
+        with ui.dialog().props('aria-label="监控任务表单"') as self.monitor_dialog, ui.card().classes("form-dialog"):
+            self.form_title = ui.label("监控任务").classes("dialog-title")
+            with ui.column().classes("form-body"):
+                self._build_fields()
+                self.reload_button = ui.button(
+                    "放弃草稿并载入最新配置", on_click=self.reload_latest,
+                ).props("flat")
+                self.reload_button.set_visibility(False)
+            with ui.row().classes("dialog-actions"):
                 ui.button("取消", on_click=self.monitor_dialog.close).props("flat")
-                ui.button("保存", on_click=self.save)
-            self.reload_button = ui.button(
-                "放弃草稿并载入最新配置", on_click=self.reload_latest,
-            ).props("flat")
-            self.reload_button.set_visibility(False)
+                ui.button("保存", on_click=self.save).props("unelevated")

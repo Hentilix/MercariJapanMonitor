@@ -66,42 +66,39 @@ def _save_settings(
     status.refresh()
 
 
-def build_settings() -> None:
+def build_settings(open_album_templates=None) -> ui.dialog:
     @ui.refreshable
-    def settings_status() -> None:
-        ui.label(config_status_text()).classes("text-sm text-gray-600")
+    def settings_status(status_text) -> None:
+        ui.label(status_text()).classes("row-meta")
 
-    settings_status()
-    with ui.expansion("设置 (DeepSeek / SMTP)", icon="settings").classes("w-full"):
-        with ui.column().classes("gap-2"):
-            settings_status()
+    with ui.dialog().props('aria-label="设置"') as dialog, ui.card().classes("form-dialog"):
+        ui.label("设置").classes("dialog-title")
+        with ui.column().classes("form-body"):
+            if open_album_templates:
+                ui.button("专辑追踪模板", on_click=open_album_templates).props("outline")
             ui.label(
-                "写入当前进程的环境变量，不落盘；留空 = 保持不变。"
-                "重启后请通过环境变量重新设置。"
-            ).classes("text-xs text-gray-500")
-            key_input = ui.input(
-                "DeepSeek API Key (DEEPSEEK_API_KEY_FOR_MJM)",
-                password=True, password_toggle_button=True,
-            ).props("dense")
-            host_input = ui.input(
-                "SMTP_HOST", placeholder=SMTP_DEFAULTS["SMTP_HOST"]
-            ).props("dense")
-            port_input = ui.input(
-                "SMTP_PORT", placeholder=SMTP_DEFAULTS["SMTP_PORT"]
-            ).props("dense")
-            user_input = ui.input(
-                "SMTP_USERNAME", placeholder=SMTP_DEFAULTS["SMTP_USERNAME"]
-            ).props("dense")
-            pass_input = ui.input(
-                "SMTP_PASSWORD (QQ 授权码)", password=True,
-                password_toggle_button=True,
-            ).props("dense")
-            from_input = ui.input(
-                "SMTP_FROM", placeholder=SMTP_DEFAULTS["SMTP_FROM"]
-            ).props("dense")
-            to_input = ui.input(
-                "SMTP_TO (默认收件人)", placeholder=SMTP_DEFAULTS["SMTP_TO"]
-            ).props("dense")
+                "配置仅在当前进程生效。留空时保留原值，重启时从环境变量读取。"
+            ).classes("row-meta")
+            with ui.column().classes("form-section"):
+                ui.html("DeepSeek", tag="h2")
+                settings_status(deepseek_status_text)
+                key_input = ui.input(
+                    "DeepSeek API Key", password=True, password_toggle_button=True,
+                ).props("outlined dense")
+            with ui.column().classes("form-section"):
+                ui.html("邮件通知", tag="h2")
+                settings_status(smtp_status_text)
+                with ui.element("div").classes("form-grid"):
+                    host_input = ui.input("SMTP_HOST", placeholder=SMTP_DEFAULTS["SMTP_HOST"]).props("outlined dense stack-label")
+                    port_input = ui.input("SMTP_PORT", placeholder=SMTP_DEFAULTS["SMTP_PORT"]).props("outlined dense stack-label")
+                    user_input = ui.input("SMTP_USERNAME", placeholder=SMTP_DEFAULTS["SMTP_USERNAME"]).props("outlined dense stack-label")
+                    pass_input = ui.input(
+                        "SMTP_PASSWORD（授权码）", password=True, password_toggle_button=True,
+                    ).props("outlined dense")
+                    from_input = ui.input("SMTP_FROM", placeholder=SMTP_DEFAULTS["SMTP_FROM"]).props("outlined dense stack-label")
+                    to_input = ui.input("SMTP_TO（默认收件人）", placeholder=SMTP_DEFAULTS["SMTP_TO"]).props("outlined dense stack-label")
+        with ui.row().classes("dialog-actions"):
+            ui.button("关闭", on_click=dialog.close).props("flat")
             ui.button(
                 "保存设置",
                 on_click=lambda: _save_settings(
@@ -109,4 +106,5 @@ def build_settings() -> None:
                     key_input, host_input, port_input, user_input,
                     pass_input, from_input, to_input,
                 ),
-            )
+            ).props("unelevated")
+    return dialog

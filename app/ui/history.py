@@ -19,13 +19,8 @@ HISTORY_SORT_OPTIONS = {
 
 HISTORY_PAGE_SIZE = 20
 
-# Phase P1-followup: history view can show matched / rejected / all rows.
-HISTORY_FILTER_OPTIONS = {
-    "matched": "仅显示匹配商品",
-    "rejected": "仅显示被拒绝商品",
-    "all": "显示全部（匹配 + 被拒绝）",
-}
 HISTORY_FILTER_VALUES = {"matched": 1, "rejected": 0, "all": None}
+RESULT_VIEWS = {"matched": "已匹配", "rejected": "已拒绝", "all": "全部", "ignored": "已忽略"}
 
 
 def calculate_total_pages(total: int, page_size: int) -> int:
@@ -60,13 +55,25 @@ class HistoryView:
         self.ignore_confirmation = Confirmation("忽略商品", "确认忽略", "warning")
         self.unignore_confirmation = Confirmation("取消忽略", "确认取消忽略", "primary")
 
-    def build(self) -> None:
-        ui.separator()
-        ui.label("匹配商品历史（按 Monitor 查看）").classes("text-xl font-bold")
-        self.history_panel = ui.column().classes("w-full")
-        ui.separator()
-        ui.label("忽略商品（按 Monitor 查看）").classes("text-xl font-bold")
-        self.ignored_panel = ui.column().classes("w-full")
+    def build(self, create_task: Callable[[], None]) -> None:
+        self.create_task = create_task
+        with ui.row().classes("page-heading"):
+            ui.html("匹配商品", tag="h1")
+            self.task_select = ui.select(
+                {}, label="监控任务",
+                on_change=lambda e: self.select_monitor(int(e.value)) if e.value else None,
+            ).props("outlined dense").classes("task-select")
+        with ui.row().classes("results-toolbar") as self.toolbar:
+            self.view_toggle = ui.toggle(
+                RESULT_VIEWS, value=self.display_filter, on_change=lambda e: self.set_filter(e.value),
+            ).props(
+                'unelevated no-caps spread toggle-color="white" toggle-text-color="primary" aria-label="商品范围"'
+            ).classes("result-switch")
+            self.sort_select = ui.select(
+                HISTORY_SORT_OPTIONS, value=self.sort_by, label="排序",
+                on_change=lambda e: self.set_sort(str(e.value)),
+            ).props("outlined dense").classes("sort-select")
+        self.history_panel = ui.column().classes("results-panel")
         self.refresh()
         ui.timer(30, self.update_rate)
 
@@ -86,18 +93,34 @@ class HistoryView:
             selected = monitors[0] if monitors else None
             self.monitor_id = selected.id if selected else None
             self.history_page = self.ignored_page = 1
-        for panel, render in (
-            (self.history_panel, self._render_history),
-            (self.ignored_panel, self._render_ignored),
-        ):
-            panel.clear()
-            with panel:
-                if selected is None:
-                    ui.label("暂无 Monitor，请先创建一个任务。").classes("text-gray-500")
-                else:
-                    render(selected, monitors)
+        options = {str(m.id): m.name for m in monitors}
+        value = str(selected.id) if selected else None
+        if self.task_select.options != options or self.task_select.value != value:
+            self.task_select.set_options(options, value=value)
+        self.task_select.set_visibility(selected is not None)
+        self.toolbar.set_visibility(selected is not None)
+        ignored = self.view_toggle.value == "ignored"
+        self.sort_select.set_visibility(not ignored)
+        self.history_panel.clear()
+        with self.history_panel:
+            if selected is None:
+                with ui.column().classes("empty-state"):
+                    ui.icon("search").props('aria-hidden="true"')
+                    ui.label("还没有监控任务").classes("empty-title")
+                    ui.label("添加关键词后，匹配的商品会显示在这里。")
+                    ui.button("新建任务", icon="add", on_click=self.create_task).props("unelevated")
+                return
+            with ui.row().classes("result-meta"):
+                ui.label(self.rate_banner)
+                ui.label("按忽略时间排序" if ignored else f"当前规则版本 v{selected.rule_version}")
+            if ignored:
+                self._render_ignored(selected)
+            else:
+                self._render_history(selected)
 
     def select_monitor(self, monitor_id: int) -> None:
+        if monitor_id == self.monitor_id:
+            return
         self.monitor_id = monitor_id
         self.history_page = self.ignored_page = 1
         self.refresh()
@@ -108,8 +131,9 @@ class HistoryView:
         self.refresh()
 
     def set_filter(self, display_filter: str) -> None:
-        self.display_filter = display_filter
-        self.history_page = 1
+        if display_filter in HISTORY_FILTER_VALUES and display_filter != self.display_filter:
+            self.display_filter = display_filter
+            self.history_page = 1
         self.refresh()
 
     def change_history_page(self, delta: int) -> None:
@@ -174,31 +198,8 @@ class HistoryView:
             ui.notify(success)
         self.refresh()
 
-    def _render_history(self, monitor: Monitor, monitors: list[Monitor]) -> None:
-        with ui.row().classes("items-center w-full"):
-            ui.select(
-                {str(m.id): m.name for m in monitors},
-                value=str(monitor.id),  # option keys are strings
-                label="Monitor",
-                on_change=lambda e: self.select_monitor(int(e.value)),
-            ).props("dense")
-            ui.space()
-            ui.select(
-                HISTORY_SORT_OPTIONS,
-                value=self.sort_by,
-                label="排序",
-                on_change=lambda e: self.set_sort(str(e.value)),
-            ).props("dense")
-            ui.select(
-                HISTORY_FILTER_OPTIONS,
-                value=self.display_filter,
-                label="显示",
-                on_change=lambda e: self.set_filter(str(e.value)),
-            ).props("dense")
-        ui.label(self.rate_banner).classes("text-xs text-gray-500")
-
+    def _render_history(self, monitor: Monitor) -> None:
         matched_value = HISTORY_FILTER_VALUES.get(self.display_filter, 1)
-        ui.label(f"当前规则版本 v{monitor.rule_version}").classes("text-xs text-gray-500")
 
         total = self.db.count_monitor_products(monitor.id, matched=matched_value)
         total_pages = calculate_total_pages(total, HISTORY_PAGE_SIZE)
@@ -219,57 +220,36 @@ class HistoryView:
             "all": "暂无商品",
         }
         if not rows:
-            ui.label(empty_texts.get(self.display_filter, "暂无商品")).classes("text-gray-500")
+            with ui.column().classes("empty-state"):
+                ui.label(empty_texts[self.display_filter]).classes("empty-title")
+                if monitor.last_scan_at:
+                    ui.label(f"上次扫描 {monitor.last_scan_at} · {monitor.last_result or '暂无结果'}")
+                else:
+                    ui.label("此任务还没有扫描记录。")
         else:
             for mercari_id, title, price, url, published_at, _found_at, matched, version in rows:
-                with ui.row().classes("items-center w-full no-wrap"):
-                    ui.link(title, target=url, new_tab=True)
-                    jpy_text, cny_text = format_price_pair(price, self.rate)
-                    with ui.column().classes("gap-0"):
-                        ui.label(jpy_text).classes("text-sm font-medium")
-                        ui.label(cny_text).classes("text-xs text-gray-500")
-                    ui.label(
-                        f"发布时间: {published_at or '未知'}"
-                    ).classes("text-sm text-gray-500")
-                    version_text = f"规则 v{version}" if version is not None else "版本未知"
-                    verdict = "已匹配" if matched else "已拒绝"
-                    if not matched and version != monitor.rule_version:
-                        verdict = "旧规则拒绝，再次搜到后重判"
-                    ui.label(f"{verdict} · {version_text}").classes("text-xs text-gray-500")
-                    ui.space()
-                    ui.button(
-                        icon="delete",
-                        color="negative",
-                        on_click=lambda m=mercari_id: self.ask_delete_product(monitor.id, m),
-                    ).props("flat dense").tooltip("从历史中删除（未来可重新处理）")
-                    ui.button(
-                        icon="block",
-                        color="warning",
-                        on_click=lambda m=mercari_id: self.ask_ignore_product(monitor.id, m),
-                    ).props("flat dense").tooltip("忽略（移除历史并永久跳过）")
+                with ui.row().classes("product-row"):
+                    with ui.column().classes("product-copy"):
+                        ui.link(title, target=url, new_tab=True).classes("product-title")
+                        ui.label(f"发布时间 {published_at or '未知'}").classes("row-meta")
+                        version_text = f"规则 v{version}" if version is not None else "版本未知"
+                        verdict = "已匹配" if matched else "已拒绝"
+                        if not matched and version != monitor.rule_version:
+                            verdict = "旧规则拒绝，再次搜到后重判"
+                        ui.label(f"{verdict} · {version_text}").classes("row-meta")
+                    self._price(price)
+                    with ui.row().classes("row-actions"):
+                        ui.button(
+                            icon="delete", color="negative",
+                            on_click=lambda m=mercari_id: self.ask_delete_product(monitor.id, m),
+                        ).props('flat dense aria-label="删除历史记录"').tooltip("删除历史记录")
+                        ui.button(
+                            icon="block", color="warning",
+                            on_click=lambda m=mercari_id: self.ask_ignore_product(monitor.id, m),
+                        ).props('flat dense aria-label="忽略商品"').tooltip("忽略商品")
+        self._pagination(self.history_page, total_pages, self.change_history_page)
 
-        with ui.row().classes("items-center justify-center w-full gap-2"):
-            prev_button = ui.button("← 上一页", on_click=lambda: self.change_history_page(-1)) \
-                .props("flat dense")
-            ui.label(f"第 {self.history_page} / {total_pages} 页") \
-                .classes("text-sm text-gray-600")
-            next_button = ui.button("下一页 →", on_click=lambda: self.change_history_page(1)) \
-                .props("flat dense")
-        prev_button.set_enabled(self.history_page > 1)
-        next_button.set_enabled(self.history_page < total_pages)
-
-    def _render_ignored(self, monitor: Monitor, monitors: list[Monitor]) -> None:
-        with ui.row().classes("items-center w-full"):
-            ui.select(
-                {str(m.id): m.name for m in monitors},
-                value=str(monitor.id),  # option keys are strings
-                label="Monitor",
-                on_change=lambda e: self.select_monitor(int(e.value)),
-            ).props("dense")
-            ui.space()
-            ui.label("忽略列表（最新忽略在前）").classes("text-sm text-gray-500")
-        ui.label(self.rate_banner).classes("text-xs text-gray-500")
-
+    def _render_ignored(self, monitor: Monitor) -> None:
         total = self.db.count_ignored_products(monitor.id)
         total_pages = calculate_total_pages(total, HISTORY_PAGE_SIZE)
         self.ignored_page = clamp_page(self.ignored_page, total_pages)
@@ -279,33 +259,37 @@ class HistoryView:
         )
 
         if not rows:
-            ui.label("暂无忽略商品").classes("text-gray-500")
+            with ui.column().classes("empty-state"):
+                ui.label("暂无忽略商品").classes("empty-title")
         else:
             for mercari_id, title, price, url, ignored_at in rows:
-                with ui.row().classes("items-center w-full no-wrap"):
-                    if title and url:
-                        ui.link(title, target=url, new_tab=True)
-                    else:
-                        ui.label(title or "未知商品").classes("font-medium")
-                    jpy_text, cny_text = format_price_pair(price, self.rate)
-                    with ui.column().classes("gap-0"):
-                        ui.label(jpy_text).classes("text-sm font-medium")
-                        ui.label(cny_text).classes("text-xs text-gray-500")
-                    ui.label(f"忽略时间: {ignored_at or '未知'}") \
-                        .classes("text-sm text-gray-500")
-                    ui.space()
-                    ui.button(
-                        icon="undo",
-                        color="primary",
-                        on_click=lambda m=mercari_id: self.ask_unignore_product(monitor.id, m),
-                    ).props("flat dense").tooltip("取消忽略（下次扫描可重新处理）")
+                with ui.row().classes("product-row"):
+                    with ui.column().classes("product-copy"):
+                        if title and url:
+                            ui.link(title, target=url, new_tab=True).classes("product-title")
+                        else:
+                            ui.label(title or "未知商品").classes("product-title")
+                        ui.label(f"忽略时间 {ignored_at or '未知'}").classes("row-meta")
+                    self._price(price)
+                    with ui.row().classes("row-actions"):
+                        ui.button(
+                            icon="undo",
+                            on_click=lambda m=mercari_id: self.ask_unignore_product(monitor.id, m),
+                        ).props('flat dense aria-label="取消忽略"').tooltip("取消忽略")
+        self._pagination(self.ignored_page, total_pages, self.change_ignored_page)
 
-        with ui.row().classes("items-center justify-center w-full gap-2"):
-            prev_button = ui.button("← 上一页", on_click=lambda: self.change_ignored_page(-1)) \
-                .props("flat dense")
-            ui.label(f"第 {self.ignored_page} / {total_pages} 页") \
-                .classes("text-sm text-gray-600")
-            next_button = ui.button("下一页 →", on_click=lambda: self.change_ignored_page(1)) \
-                .props("flat dense")
-        prev_button.set_enabled(self.ignored_page > 1)
-        next_button.set_enabled(self.ignored_page < total_pages)
+    def _price(self, price: int | None) -> None:
+        jpy_text, cny_text = format_price_pair(price, self.rate)
+        with ui.column().classes("product-price"):
+            ui.label(jpy_text)
+            ui.label(cny_text).classes("row-meta")
+
+    def _pagination(self, page: int, total_pages: int, change_page: Callable[[int], None]) -> None:
+        if total_pages <= 1:
+            return
+        with ui.row().classes("pagination"):
+            previous = ui.button("上一页", icon="chevron_left", on_click=lambda: change_page(-1)).props("flat")
+            ui.label(f"第 {page} / {total_pages} 页")
+            following = ui.button("下一页", on_click=lambda: change_page(1)).props('flat icon-right="chevron_right"')
+        previous.set_enabled(page > 1)
+        following.set_enabled(page < total_pages)

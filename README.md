@@ -227,6 +227,26 @@ SMTP 配置缺失或不完整时，扫描和判定仍会运行。缺少配置期
 
 # 🖥️ Web 管理界面
 
+## 网易云音乐专辑追踪
+
+Windows 桌面端通过 BetterNCM 加载插件。插件面向网易云音乐
+`3.1.44.205670` 的专辑详情页。
+
+1. 在项目根目录运行 `python scripts/build_netease_plugin.py`。
+2. 在 BetterNCM 中打开插件文件夹，将 `dist` 中生成的
+   `mjm-album-tracking-0.1.0.plugin` 放入该文件夹并重载插件。
+3. 启动监控工具，在「设置 → 专辑追踪模板」中生成并复制配对凭据。
+4. 在网易云打开专辑详情，从「追踪选项 → 连接设置」粘贴凭据并保存。
+   默认端口为 `8081`。如果监控工具设置了 `MJM_PORT`，在此填写对应端口。
+
+「一键建立追踪任务」使用默认模板。展开「追踪选项」可换模板，或打开浏览器中的
+预填表单修改规则。同一专辑和模板重复提交时会打开已有任务。切换模板可为同一专辑
+建立独立任务。
+
+内置「普通 CD」模板使用 `{album}` 作为名称，以 `{album}，{artist}，CD`
+作为 AND 搜索词。可以在模板中预设 AI 语义要求、排除词、价格及扫描间隔。
+`{artist}` 取首位艺人，`{artists}` 展开全部署名。新增任务保存展开后的规则。
+
 NiceGUI 提供 Monitor 管理界面。每个标签页独立保存表单、筛选、排序和页码，F5 恢复默认视图。任务和商品记录保存在共享数据库中，各页在刷新相应列表时读取已保存的变更。
 
 ## Monitor
@@ -407,6 +427,9 @@ data/mercari_monitor.db
 | `search_progress` | `monitor_id`, `generation`, `state` | 每个任务一行。保存搜索版本标识、首扫开始时间和分页游标等 JSON 状态。 |
 | `scan_candidates` | `id`, `monitor_id`, `mercari_id`, `title`, `price`, `url`, `item_type`, `published_at`, `created_epoch`, `retry_at`, `detail_json`, `failure_count` | 待处理商品、最早可处理时间、已取得的详情和单件失败次数。`(monitor_id, mercari_id)` 唯一。 |
 | `scan_rechecks` | `monitor_id`, `mercari_id` | 删除历史或取消忽略后留下的复查标记，由任务和商品 ID 共同标识。 |
+| `album_templates` | `id`, `label`, `fields`, `is_default` | 专辑追踪模板与默认选择。 |
+| `album_monitors` | `album_id`, `template_id`, `monitor_id` | 网易云专辑和模板对应的监控任务。 |
+| `album_integration` | `id`, `token` | 本机网易云插件配对凭据。 |
 | `mail_batches` | `message_id`, `monitor_id`, `label`, `recipient`, `next_attempt_at`, `attempts`, `last_error`, `failed_at` | 以 `message_id` 为主键，保存待发汇总和重试状态。`label` 是排队时的任务名称。 |
 | `mail_items` | `message_id`, `mercari_id`, `title`, `price`, `url` | 待发邮件的商品明细。`(message_id, mercari_id)` 唯一，随邮件批次删除。 |
 

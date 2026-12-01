@@ -18,13 +18,13 @@ from app.ui import register_pages
 
 
 def click_task_action(user, task_name, icon):
-    card = next(
+    row = next(
         element for element in user.client.elements.values()
-        if isinstance(element, ui.card)
+        if "task-row" in element.classes
         and any(isinstance(child, ui.label) and child.text == task_name for child in element.descendants())
     )
     button = next(
-        child for child in card.descendants()
+        child for child in row.descendants()
         if isinstance(child, ui.button) and child.props.get("icon") == icon
     )
     UserInteraction(user, [button], None).click()
@@ -56,10 +56,21 @@ def choose(user, label, value):
         selects(user, label)[0].set_value(value)
 
 
+def result_view(user):
+    return next(element for element in user.client.elements.values()
+                if isinstance(element, ui.toggle) and "result-switch" in element.classes)
+
+
+def choose_result_view(user, value):
+    with user:
+        result_view(user).set_value(value)
+
+
 def click_product_action(user, title, icon):
     link = next(element for element in user.client.elements.values()
                 if isinstance(element, ui.link) and element.text == title)
-    button = next(child for child in link.parent_slot.parent.descendants()
+    row = link.parent_slot.parent.parent_slot.parent
+    button = next(child for child in row.descendants()
                   if isinstance(child, ui.button) and child.props.get("icon") == icon)
     UserInteraction(user, [button], None).click()
 
@@ -83,6 +94,35 @@ async def page_session(tmp_path, monkeypatch):
             yield db, scheduler, tab_a, User(tab_a.http_client)
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_album_bridge_requires_pairing_and_opens_prefilled_form(page_session):
+    db, scheduler, tab, _ = page_session
+    db.album_token("paired-test")
+    endpoint = "http://127.0.0.1:8081/api/album-tracking/track"
+    payload = {"album": {"id": "123", "title": "青い夜", "artists": ["乐队"]}, "edit": True}
+    cors = await tab.http_client.options(endpoint, headers={"Origin": "null"})
+    assert cors.headers["access-control-allow-origin"] == "null"
+    assert (await tab.http_client.post(endpoint, json=payload)).status_code == 401
+    response = await tab.http_client.post(endpoint, json=payload, headers={
+        "Origin": "null", "Authorization": "Bearer paired-test",
+    })
+    assert response.status_code == 200
+    assert db.list_monitors() == []
+    await tab.open(response.json()["path"])
+    dialog = open_dialog(tab)
+    assert form_name(tab).value == "青い夜"
+    keywords = next(child for child in dialog.descendants() if isinstance(child, ui.input)
+                    and child.props.get("label", "").startswith("搜索关键词"))
+    assert keywords.value == "青い夜，乐队，CD"
+    with tab:
+        keywords.value = "青い夜，初回限定"
+    click_dialog(tab, "保存")
+    monitor, = db.list_monitors()
+    assert monitor.keywords == "青い夜，初回限定"
+    assert db.album_monitor_id("123", 1) == monitor.id
+    scheduler.request_scan.assert_called_once_with(monitor.id)
 
 
 @pytest.mark.asyncio
@@ -192,38 +232,43 @@ async def test_views_keep_separate_selection_sort_filters_and_pages(page_session
 
     await tab_a.open("/")
     await tab_b.open("/")
-    choose(tab_a, "Monitor", str(beta))
+    choose(tab_a, "监控任务", str(beta))
     choose(tab_a, "排序", "price_asc")
-    choose(tab_a, "显示", "all")
-    assert [select.value for select in selects(tab_a, "Monitor")] == [str(beta)] * 2
-    assert [select.value for select in selects(tab_b, "Monitor")] == [str(alpha)] * 2
+    choose_result_view(tab_a, "all")
+    assert [select.value for select in selects(tab_a, "监控任务")] == [str(beta)]
+    assert [select.value for select in selects(tab_b, "监控任务")] == [str(alpha)]
     assert selects(tab_b, "排序")[0].value == "published_desc"
-    assert selects(tab_b, "显示")[0].value == "matched"
+    assert result_view(tab_b).value == "matched"
 
     def page_buttons(user):
         return [e for e in user.client.elements.values()
-                if isinstance(e, ui.button) and e.text == "下一页 →"]
+                if isinstance(e, ui.button) and e.text == "下一页"]
 
     UserInteraction(tab_a, [page_buttons(tab_a)[0]], None).click()
-    assert not page_buttons(tab_a)[0].enabled and page_buttons(tab_a)[1].enabled
-    UserInteraction(tab_a, [page_buttons(tab_a)[1]], None).click()
+    assert not page_buttons(tab_a)[0].enabled
+    choose_result_view(tab_a, "ignored")
+    assert page_buttons(tab_a)[0].enabled
+    UserInteraction(tab_a, [page_buttons(tab_a)[0]], None).click()
     assert not any(button.enabled for button in page_buttons(tab_a))
+    choose_result_view(tab_a, "all")
+    assert not page_buttons(tab_a)[0].enabled
+    choose_result_view(tab_a, "ignored")
     await tab_a.should_see("第 2 / 2 页")
     await tab_b.should_not_see("第 2 / 2 页")
 
     original_client = tab_a.client
     await tab_a.open("/")
     original_client.delete()
-    assert [select.value for select in selects(tab_a, "Monitor")] == [str(alpha)] * 2
+    assert [select.value for select in selects(tab_a, "监控任务")] == [str(alpha)]
     assert selects(tab_a, "排序")[0].value == "published_desc"
-    assert selects(tab_a, "显示")[0].value == "matched"
-    choose(tab_b, "Monitor", str(beta))
+    assert result_view(tab_a).value == "matched"
+    choose(tab_b, "监控任务", str(beta))
     click_task_action(tab_a, "beta", "delete")
     click_dialog(tab_a, "确认删除")
-    assert selects(tab_b, "Monitor")[0].value == str(beta)
+    assert selects(tab_b, "监控任务")[0].value == str(beta)
     tab_a.client.delete()
-    choose(tab_b, "显示", "all")
-    assert [select.value for select in selects(tab_b, "Monitor")] == [str(alpha)] * 2
+    choose_result_view(tab_b, "all")
+    assert [select.value for select in selects(tab_b, "监控任务")] == [str(alpha)]
 
 
 @pytest.mark.asyncio
@@ -240,9 +285,13 @@ async def test_product_confirmation_keeps_monitor_and_product_ids(page_session, 
         db.ignore_product(alpha, "album-a")
         db.ignore_product(beta, "album-b")
     await tab_a.open("/")
+    if icon == "undo":
+        choose_result_view(tab_a, "ignored")
     click_product_action(tab_a, "album-a", icon)
     await tab_b.open("/")
-    choose(tab_b, "Monitor", str(beta))
+    choose(tab_b, "监控任务", str(beta))
+    if icon == "undo":
+        choose_result_view(tab_b, "ignored")
     click_product_action(tab_b, "album-b", icon)
 
     click_dialog(tab_a, button)
