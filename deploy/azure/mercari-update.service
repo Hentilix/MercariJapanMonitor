@@ -1,0 +1,17 @@
+[Unit]
+Description=Update Mercari Japan Monitor from GitHub main
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=hentilix
+WorkingDirectory=/home/hentilix/projects/MercariJapanMonitor
+StateDirectory=mercari-update
+StateDirectoryMode=0700
+RuntimeDirectory=mercari-update
+RuntimeDirectoryMode=0700
+TimeoutStartSec=15min
+ExecStart=/bin/bash deploy/azure/update.sh
+ExecStartPost=+/bin/sh -ec 'if test -f /run/mercari-update/restart; then systemctl restart mercari-monitor.service; fi'
+ExecStartPost=/bin/sh -ec 'if test -f /run/mercari-update/restart; then curl --noproxy "*" -fsS --retry 20 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:8081/ -o /dev/null && systemctl is-active --quiet mercari-monitor.service && mv /run/mercari-update/restart /var/lib/mercari-update/deployed; fi'
